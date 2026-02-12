@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Mini Hill Climb Game+</title>
+<style>
+    body {
+        margin: 0;
+        overflow: hidden;
+        background: #87CEEB;
+        font-family: Arial, sans-serif;
+    }
+    canvas {
+        display: block;
+        background: linear-gradient(#87CEEB, #cceeff);
+    }
+    #ui {
+        position: absolute;
+        top: 10px;
+        left: 10px;
+        color: white;
+        font-size: 20px;
+        text-shadow: 1px 1px 3px black;
+    }
+</style>
+</head>
+<body>
+
+<div id="ui">
+    Distance: <span id="distance">0</span><br>
+    Coins: <span id="coins">0</span><br>
+    Fuel: <span id="fuel">100</span><br>
+    High Score: <span id="highscore">0</span>
+</div>
+
+<canvas id="game"></canvas>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+let gravity = 0.6;
+let keys = {};
+let cameraX = 0;
+let gameOver = false;
+
+let highScore = localStorage.getItem("hillHighScore") || 0;
+document.getElementById("highscore").innerText = highScore;
+
+document.addEventListener("keydown", e => keys[e.key.toLowerCase()] = true);
+document.addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+
+class Terrain {
+    constructor() {
+        this.points = [];
+        this.generate();
+    }
+
+    generate() {
+        let x = 0;
+        let y = canvas.height - 100;
+        for (let i = 0; i < 2000; i++) {
+            y += (Math.random() - 0.5) * 40;
+            y = Math.max(canvas.height - 300, Math.min(canvas.height - 50, y));
+            this.points.push({x, y});
+            x += 50;
+        }
+    }
+
+    draw() {
+        ctx.fillStyle = "#654321";
+        ctx.beginPath();
+        ctx.moveTo(0 - cameraX, canvas.height);
+        for (let p of this.points) {
+            ctx.lineTo(p.x - cameraX, p.y);
+        }
+        ctx.lineTo(this.points[this.points.length - 1].x - cameraX, canvas.height);
+        ctx.fill();
+    }
+
+    getHeight(x) {
+        for (let i = 0; i < this.points.length - 1; i++) {
+            let p1 = this.points[i];
+            let p2 = this.points[i + 1];
+            if (x >= p1.x && x <= p2.x) {
+                let t = (x - p1.x) / (p2.x - p1.x);
+                return p1.y + t * (p2.y - p1.y);
+            }
+        }
+        return canvas.height;
+    }
+}
+
+class Obstacle {
+    constructor(x, y) {
+        this.x = x;
+        this.y = y;
+        this.size = 30;
+    }
+
+    draw() {
+        ctx.fillStyle = "gray";
+        ctx.beginPath();
+        ctx.arc(this.x - cameraX, this.y - 10, this.size/2, 0, Math.PI * 2);
+        ctx.fill();
+    }
+}
+
+class Collectible {
+    constructor(type, x, y) {
+        this.type = type;
+        this.x = x;
+        this.y = y;
+        this.collected = false;
+    }
+
+    draw() {
+        if (this.collected) return;
+        if (this.type === "coin") {
+            ctx.fillStyle = "gold";
+            ctx.beginPath();
+            ctx.arc(this.x - cameraX, this.y, 10, 0, Math.PI * 2);
+            ctx.fill();
+        } else {
+            ctx.fillStyle = "green";
+            ctx.fillRect(this.x - cameraX - 10, this.y - 10, 20, 20);
+        }
+    }
+}
+
+class Car {
+    constructor() {
+        this.x = 200;
+        this.y = 0;
+        this.width = 60;
+        this.height = 30;
+        this.velX = 0;
+        this.velY = 0;
+        this.angle = 0;
+        this.fuel = 100;
+        this.coins = 0;
+        this.onGround = false; // added for jump
+    }
+
+    update() {
+        if (gameOver) return;
+
+        if (this.fuel <= 0) {
+            endGame();
+            return;
+        }
+
+        // LEFT/RIGHT
+        if (keys["arrowright"] || keys["d"]) {
+            this.velX += 0.1;
+            this.fuel -= 0.05;
+        }
+        if (keys["arrowleft"] || keys["a"]) {
+            this.velX -= 0.1;
+            this.fuel -= 0.03;
+        }
+
+        // JUMP
+        if ((keys[" "] || keys["space"]) && this.onGround) {
+            this.velY = -12; // jump strength
+            this.onGround = false;
+        }
+
+        this.velX *= 0.99;
+        this.velY += gravity;
+
+        this.x += this.velX;
+        this.y += this.velY;
+
+        let groundY = terrain.getHeight(this.x);
+        if (this.y + this.height/2 > groundY) {
+            this.y = groundY - this.height/2;
+            this.velY = 0;
+            this.angle = Math.atan2(
+                terrain.getHeight(this.x + 10) - terrain.getHeight(this.x - 10),
+                20
+            );
+            this.onGround = true;
+        } else {
+            this.onGround = false;
+        }
+
+        // Obstacle collision with escape
+        for (let obs of obstacles) {
+            let dx = this.x - obs.x;
+            let dy = this.y - obs.y;
+            let distance = Math.sqrt(dx * dx + dy * dy);
+
+            if (distance < 30) {
+                // fast hit -> crash
+                if (Math.abs(this.velX) > 6) {
+                    endGame();
+                } else {
+                    // bounce back
+                    this.velX *= -0.5;
+                    this.velY = -5; // slight upward bounce
+                    this.x += dx > 0 ? 10 : -10;
+                }
+            }
+        }
+
+        // Collectibles
+        for (let item of collectibles) {
+            if (!item.collected &&
+                Math.abs(this.x - item.x) < 30 &&
+                Math.abs(this.y - item.y) < 30) {
+                item.collected = true;
+                if (item.type === "coin") this.coins++;
+                if (item.type === "fuel") this.fuel = Math.min(100, this.fuel + 10);
+            }
+        }
+
+        cameraX = this.x - 200;
+
+        document.getElementById("distance").innerText = Math.floor(this.x / 10);
+        document.getElementById("coins").innerText = this.coins;
+        document.getElementById("fuel").innerText = Math.floor(this.fuel);
+    }
+
+    draw() {
+        ctx.save();
+        ctx.translate(this.x - cameraX, this.y);
+        ctx.rotate(this.angle);
+        ctx.fillStyle = "red";
+        ctx.fillRect(-this.width/2, -this.height/2, this.width, this.height);
+
+        ctx.fillStyle = "black";
+        ctx.beginPath();
+        ctx.arc(-20, 15, 10, 0, Math.PI * 2);
+        ctx.arc(20, 15, 10, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+    }
+}
+
+function generateCollectibles() {
+    collectibles = [];
+    for (let i = 200; i < 100000; i += 300) {
+        let y = terrain.getHeight(i) - 40;
+        collectibles.push(new Collectible("coin", i, y));
+        if (Math.random() < 0.1) {
+            collectibles.push(new Collectible("fuel", i + 100, terrain.getHeight(i+100) - 40));
+        }
+    }
+}
+
+function generateObstacles() {
+    obstacles = [];
+    for (let i = 600; i < 100000; i += 700) {
+        let y = terrain.getHeight(i);
+        obstacles.push(new Obstacle(i, y));
+    }
+}
+
+function endGame() {
+    gameOver = true;
+    let score = Math.floor(car.x / 10);
+    if (score > highScore) {
+        highScore = score;
+        localStorage.setItem("hillHighScore", highScore);
+    }
+    document.getElementById("highscore").innerText = highScore;
+}
+
+function restart() {
+    gameOver = false;
+    terrain = new Terrain();
+    car = new Car();
+    generateCollectibles();
+    generateObstacles();
+    cameraX = 0;
+}
+
+document.addEventListener("keydown", e => {
+    if (e.key.toLowerCase() === "r") restart();
+});
+
+let terrain = new Terrain();
+let car = new Car();
+let collectibles = [];
+let obstacles = [];
+generateCollectibles();
+generateObstacles();
+
+function gameLoop() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    terrain.draw();
+    collectibles.forEach(c => c.draw());
+    obstacles.forEach(o => o.draw());
+
+    car.update();
+    car.draw();
+
+    if (gameOver) {
+        ctx.fillStyle = "black";
+        ctx.font = "40px Arial";
+        ctx.fillText("Game Over! Press R to Restart",
+            canvas.width/2 - 250,
+            canvas.height/2
+        );
+    }
+
+    requestAnimationFrame(gameLoop);
+}
+
+gameLoop();
+</script>
+
+</body>
+</html>
